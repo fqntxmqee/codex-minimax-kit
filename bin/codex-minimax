@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+KIT_HOME="${CODEX_MINIMAX_HOME:-${HOME}/.local/share/codex-minimax}"
+BRIDGE_DIR="${KIT_HOME}/vendor/codex-bridge"
+BRIDGE_PORT="${CODEX_MINIMAX_PORT:-8000}"
+BRIDGE_PID_FILE="${KIT_HOME}/bridge.pid"
+BRIDGE_LOG="${KIT_HOME}/bridge.log"
+ENV_FILE="${KIT_HOME}/.env"
+CODEX_PROFILE="${CODEX_MINIMAX_PROFILE:-m27}"
+
+load_env() {
+  [[ -f "${ENV_FILE}" ]] || return 0
+  local saved_key="${MINIMAX_API_KEY:-}"
+  # shellcheck disable=SC1090
+  set -a
+  source "${ENV_FILE}"
+  set +a
+  # 已 export 的 Key 优先于 .env（避免 .env 占位符覆盖正确 Key）
+  if [[ -n "${saved_key}" ]]; then
+    export MINIMAX_API_KEY="${saved_key}"
+  fi
+}
+
+region_base_url() {
+  case "${CODEX_MINIMAX_REGION:-china}" in
+    intl|international|global)
+      echo "https://api.minimax.io/anthropic"
+      ;;
+    china|cn|*)
+      echo "https://api.minimaxi.com/anthropic"
+      ;;
+  esac
+}
+
+write_bridge_env() {
+  local api_key="${MINIMAX_API_KEY:-}"
+  if [[ -z "${api_key}" ]]; then
+    echo "错误: 请先设置 MINIMAX_API_KEY（环境变量或 ${ENV_FILE}）" >&2
+    exit 1
+  fi
+
+  mkdir -p "${KIT_HOME}"
+  cat > "${ENV_FILE}" <<EOF
+MINIMAX_API_KEY=${api_key}
+CODEX_MINIMAX_REGION=${CODEX_MINIMAX_REGION:-china}
+CODEX_MINIMAX_MODEL=${CODEX_MINIMAX_MODEL:-MiniMax-M2.7-highspeed}
+CODEX_MINIMAX_PORT=${BRIDGE_PORT}
+ANTHROPIC_AUTH_TOKEN=${api_key}
+ANTHROPIC_MODEL=${CODEX_MINIMAX_MODEL:-MiniMax-M2.7-highspeed}
+ANTHROPIC_BASE_URL=$(region_base_url)
+EOF
+  chmod 600 "${ENV_FILE}"
+}
+
+ensure_bridge() {
+  if curl -sf "http://127.0.0.1:${BRIDGE_PORT}/docs" >/dev/null 2>&1; then
+    return 0
+  fi
+
+  if [[ -f "${BRIDGE_PID_FILE}" ]]; then
+    local pid
+    pid="$(cat "${BRIDGE_PID_FILE}")"
+    if kill -0 "${pid}" 2>/dev/null; then
+      return 0
+    fi
+  fi
+
+  if [[ ! -d "${BRIDGE_DIR}" ]]; then
+    echo "错误: bridge 未安装，请先运行: ${KIT_HOME}/install.sh" >&2
+    exit 1
+  fi
+
+  write_bridge_env
+
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "错误: 未找到 uv，请先安装: https://docs.astral.sh/uv/" >&2
+    exit 1
+  fi
+
+  (
+    cd "${BRIDGE_DIR}"
+    nohup uv run uvicorn main:app --host 127.0.0.1 --port "${BRIDGE_PORT}" \
+      > "${BRIDGE_LOG}" 2>&1 &
+    echo $! > "${BRIDGE_PID_FILE}"
+  )
+
+  for _ in $(seq 1 40); do
+    if curl -sf "http://127.0.0.1:${BRIDGE_PORT}/docs" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.25
+  done
+
+  echo "错误: bridge 启动失败，查看 ${BRIDGE_LOG}" >&2
+  exit 1
+}
+
+cmd_bridge() {
+  case "${1:-}" in
+    start)
+      load_env
+      ensure_bridge
+      echo "bridge 已运行: http://127.0.0.1:${BRIDGE_PORT}"
+      ;;
+    stop)
+      if [[ -f "${BRIDGE_PID_FILE}" ]]; then
+        kill "$(cat "${BRIDGE_PID_FILE}")" 2>/dev/null || true
+        rm -f "${BRIDGE_PID_FILE}"
+      fi
+      lsof -ti ":${BRIDGE_PORT}" 2>/dev/null | xargs kill 2>/dev/null || true
+      echo "bridge 已停止"
+      ;;
+    status)
+      if curl -sf "http://127.0.0.1:${BRIDGE_PORT}/docs" >/dev/null 2>&1; then
+        echo "bridge: running (port ${BRIDGE_PORT})"
+      else
+        echo "bridge: stopped"
+      fi
+      ;;
+    logs)
+      tail -n "${2:-50}" "${BRIDGE_LOG}" 2>/dev/null || echo "无日志: ${BRIDGE_LOG}"
+      ;;
+    *)
+      echo "用法: codex-minimax bridge {start|stop|status|logs [lines]}" >&2
+      exit 1
+      ;;
+  esac
+}
+
+case "${1:-}" in
+  bridge)
+    shift
+    cmd_bridge "$@"
+    ;;
+  doctor)
+    exec "${KIT_HOME}/scripts/doctor.sh"
+    ;;
+  *)
+    load_env
+    unset OPENAI_API_KEY OPENAI_BASE_URL 2>/dev/null || true
+    ensure_bridge
+    exec codex --profile "${CODEX_PROFILE}" "$@"
+    ;;
+esac

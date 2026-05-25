@@ -1,0 +1,17 @@
+# Codex MiniMax profile — merged into ~/.codex/config.toml by install.sh
+
+[model_providers.minimax]
+name = "MiniMax via local bridge"
+base_url = "http://127.0.0.1:8000"
+env_key = "MINIMAX_API_KEY"
+wire_api = "responses"
+requires_openai_auth = false
+request_max_retries = 4
+stream_max_retries = 10
+stream_idle_timeout_ms = 300000
+
+[profiles.m27]
+model = "MiniMax-M2.7-highspeed"
+model_provider = "minimax"
+model_context_window = 196608
+model_catalog_json = "/Users/PLACEHOLDER/.codex/model-catalogs/minimax-m27.json"
